@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# OLogX runtime config / baselines / output (written under ~/OLogX)
+/OLogX/
+
+# compiled binary
+OLogX
+
+# Editor / OS
+.vscode/
+.idea/
+*.swp
+.DS_Store

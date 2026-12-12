@@ -1,0 +1,14 @@
+#!/usr/bin/env xdg-open
+
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=OLogX
+GenericName=Security Log Analyzer / SIEM-lite
+Comment=Security log analyzer & SIEM-lite — streaming ingest of SSH/sudo/web logs, brute-force & spray detection, IOC matching, merged timeline, stats & baseline diff
+Exec=OLogX
+Icon=/usr/share/icons/Owl.png
+Terminal=true
+Categories=OForensics;
+Keywords=OLogX;owlsec;security;forensics;logs;siem;ssh;bruteforce;ioc;timeline;
+StartupNotify=true
