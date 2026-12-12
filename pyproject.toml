@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ologx"
-version = "1.0.0"
+version = "1.0"
 description = "Security log analyzer / SIEM-lite — streaming ingest of auth/syslog/web logs (plain or gzip), SSH brute-force & spray detection, IOC matching, merged timeline, stats, baseline diff and TXT/CSV/JSON export"
 readme = "README.md"
 requires-python = ">=3.8"
