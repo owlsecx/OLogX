@@ -8,7 +8,7 @@ version = "1.0"
 description = "Security log analyzer / SIEM-lite — streaming ingest of auth/syslog/web logs (plain or gzip), SSH brute-force & spray detection, IOC matching, merged timeline, stats, baseline diff and TXT/CSV/JSON export"
 readme = "README.md"
 requires-python = ">=3.8"
-license = { text = "GPL-3.0" }
+license = { text = "GPL-3.0-only" }
 authors = [{ name = "khaled.s.haddad" }]
 keywords = ["logs", "siem", "security", "forensics", "ssh", "bruteforce", "ioc", "timeline", "owlsec"]
 classifiers = [
