@@ -4,7 +4,7 @@ import re
 from typing import Any, Dict, Optional
 
 from .event_model import new_event
-from .ip_helpers import _IPV4_RE
+from .ip_helpers import _IPV4_RE, norm_ip
 from .time_parsing import parse_iso_ts, parse_syslog_ts
 
 # ═══════════════════════════════════════════════════════════════
@@ -24,18 +24,18 @@ _ISO_SYSLOG_RE = re.compile(
 
 _SSH_FAILED_RE = re.compile(
     r"Failed (?P<method>password|publickey|keyboard-interactive/pam|none|hostbased) for "
-    r"(?P<invalid>invalid user )?(?P<user>\S*) from (?P<ip>\S+) port (?P<port>\d+)")
+    r"(?P<invalid>invalid user )?(?P<user>.*) from (?P<ip>\S+) port (?P<port>\d+)")      # a name can hold " from 1.2.3.4" too: the last one is meant
 _SSH_ACCEPT_RE = re.compile(
-    r"Accepted (?P<method>\S+) for (?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+)")
+    r"Accepted (?P<method>\S+) for (?P<user>.+) from (?P<ip>\S+) port (?P<port>\d+)")
 _SSH_INVALID_RE = re.compile(
-    r"[Ii]nvalid user (?P<user>\S*) from (?P<ip>\S+)(?: port (?P<port>\d+))?")
+    r"[Ii]nvalid user (?P<user>.*) from (?P<ip>[0-9a-fA-F:.%\w-]+)(?: port (?P<port>\d+))?\s*$")
 _SSH_DISCONNECT_RE = re.compile(
     r"(?:Disconnected from|Connection closed by|Received disconnect from)"
     r"(?: (?:invalid|authenticating) user (?P<user>\S+))? (?P<ip>[0-9a-fA-F:.]+)"
     r"(?: port (?P<port>\d+))?")
 _SSH_MAXAUTH_RE = re.compile(
     r"(?:maximum authentication attempts exceeded|Too many authentication failures) for "
-    r"(?:invalid user )?(?P<user>\S+) from (?P<ip>\S+)")
+    r"(?:invalid user )?(?P<user>.+) from (?P<ip>\S+)")
 _SSH_REPEAT_RE = re.compile(r"message repeated (?P<n>\d+) times: \[ ?(?P<msg>.*)\]$")
 _SSH_NOID_RE = re.compile(r"Did not receive identification string from (?P<ip>\S+)")
 _SSH_BADPROTO_RE = re.compile(
@@ -51,7 +51,7 @@ _PAM_SESSION_RE = re.compile(
 _SUDO_RE = re.compile(
     r"^\s*(?P<user>\S+) : (?:(?P<fail>\d+ incorrect password attempts?|"
     r"user NOT in sudoers|command not allowed|a password is required) ; )?"
-    r"TTY=(?P<tty>\S+) ; PWD=(?P<pwd>.*?) ; USER=(?P<target>\S+) ;"
+    r"(?:TTY=(?P<tty>\S+) ; )?PWD=(?P<pwd>.*?) ; USER=(?P<target>\S+) ;(?: GROUP=\S+ ;)?(?: TSID=\S+ ;)?(?: ENV=.*? ;)?"
     r"(?: COMMAND=(?P<cmd>.*))?")
 _SU_RE = re.compile(
     r"(?:\(to (?P<target>\S+)\) (?P<user>\S+) on (?P<tty>\S+)|"
@@ -237,4 +237,7 @@ def parse_syslog_line(line: str) -> Optional[Dict[str, Any]]:
         ts = parse_iso_ts(m.group("ts"))
     ev = new_event(ts=ts, host=m.group("host"), fmt="syslog")
     ev["pid"] = m.group("pid") or ""
-    return parse_auth_message(ev, m.group("prog"), m.group("msg"))
+    ev["year_assumed"] = m.re is _SYSLOG_RE
+    ev = parse_auth_message(ev, m.group("prog"), m.group("msg"))
+    ev["ip"] = norm_ip(ev["ip"]) if ev["ip"] else ""
+    return ev

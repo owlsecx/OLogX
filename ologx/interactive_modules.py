@@ -9,12 +9,12 @@ from typing import Any
 
 from .identity_constants import __author__, __edition__, __version__, __website__
 from .baseline_diff import baseline_path, diff_baseline, digest_counts, load_baseline, save_baseline
-from .colour_design_system import C, color, no_color
+from .colour_design_system import C, color, no_color, plain
 from .config import CONFIG, _CONFIG_FILE, _DEFAULT_CONFIG, save_config
 from .export import _jsonable_event, events_to_csv
 from .filters_pipeline import Filters, load_events, sort_timeline
 from .finding_model import DETECTIONS, iso
-from .ingest import discover_files, is_gzip, sniff_format
+from .ingest import discover_files, is_packed, sniff_format
 from .ioc import IOCSet, load_iocs
 from .ip_helpers import geo_class
 from .parsers_structured import parse_line
@@ -40,7 +40,7 @@ def module_sources() -> None:
                 sz = p.stat().st_size
             except OSError:
                 sz = -1
-            gz = " gz" if is_gzip(p) else ""
+            gz = " packed" if is_packed(p) else ""
             print(f"  │ {color(str(p), C.CYAN)}  {color(f'{sz:,} B{gz}', C.DIM)}")
     print()
     opts = {"1": "Add file(s)  (comma separated, globs ok)", "2": "Add directory (recursive scan)",
@@ -87,7 +87,7 @@ def module_full() -> None:
     if not rep:
         return
     render_ingest(rep)
-    render_findings(rep["findings"])
+    render_findings(rep["findings"], judged=rep["ingest"]["parsed"] > rep["ingest"]["loose"])
     render_stats(rep["stats"], brief=True)
     offer_report_actions(rep, "full")
 
@@ -97,7 +97,7 @@ def module_ssh() -> None:
     if not rep:
         return
     render_ingest(rep)
-    render_findings(rep["findings"])
+    render_findings(rep["findings"], judged=rep["ingest"]["parsed"] > rep["ingest"]["loose"])
     st = rep["stats"]
     section("Auth actions")
     for ln in ascii_bars([(a, c) for a, c in st["actions"] if a not in ("message", "line")][:12]):
@@ -120,7 +120,7 @@ def module_web() -> None:
     if not rep:
         return
     render_ingest(rep)
-    render_findings(rep["findings"])
+    render_findings(rep["findings"], judged=rep["ingest"]["parsed"] > rep["ingest"]["loose"])
     st = rep["stats"]
     if st["status"]:
         section("Status codes")
@@ -146,7 +146,10 @@ def module_ioc() -> None:
     if ch == "1":
         raw = ask("IOC file path(s), comma separated")
         if raw:
-            new = load_iocs([x.strip().strip("'\"") for x in raw.split(",") if x.strip()])
+            try:
+                new = load_iocs([x.strip().strip("'\"") for x in raw.split(",") if x.strip()])
+            except ValueError as e:
+                err(str(e)); return
             if Session.iocs is None:
                 Session.iocs = new
             else:
@@ -166,6 +169,7 @@ def module_ioc() -> None:
         rep = _run("all")
         if not rep:
             return
+        render_ingest(rep)
         hits = [f for f in rep["findings"] if f["detection"] == "ioc_match"]
         render_findings(hits)
         offer_report_actions(dict(rep, findings=hits), "ioc")
@@ -191,8 +195,11 @@ def _edit_filters() -> None:
         warn(f"Could not parse since='{since}' — ignored.")
     if clean(until) and u_dt is None:
         warn(f"Could not parse until='{until}' — ignored.")
-    Session.filters = Filters(since=s_dt, until=u_dt, host=clean(host), user=clean(user),
-                              ip=clean(ip), service=clean(svc), grep=clean(grep))
+    try:
+        Session.filters = Filters(since=s_dt, until=u_dt, host=clean(host), user=clean(user),
+                                  ip=clean(ip), service=clean(svc), grep=clean(grep))
+    except ValueError as e:
+        err(f"{e} — filters not changed."); return
     ok("Filters: " + Session.filters.describe())
 
 def module_timeline() -> None:
@@ -206,10 +213,8 @@ def module_timeline() -> None:
     ok(f"{len(events):,} event(s) from {len(stats.files)} file(s) after filters.")
     if not events:
         return
-    try:
-        limit = int(ask("Max rows to display", "200"))
-    except ValueError:
-        limit = 200
+    raw = ask("Max rows to display", "200")
+    limit = int(raw) if raw.isdigit() else 200
     tail = confirm("Show the most recent rows (tail) instead of the oldest?", True)
     render_timeline(events, max(1, limit), tail)
     rep = {"tool": "OLogX", "version": __version__, "generated": stamp(), "mode": "timeline",
@@ -273,6 +278,8 @@ def module_baseline() -> None:
     events, _ = load_events(Session.sources, Filters(**_filter_kwargs(Session.filters)),
                             live=sys.stderr.isatty())
     if ch == "1":
+        if Session.filters.active():
+            err("A baseline needs whole days — clear the filters first."); return
         p = save_baseline(events, name)
         if p:
             ok(f"Baseline saved → {color(str(p), C.CYAN)} ({len(digest_counts(events))} day(s))")
@@ -301,10 +308,7 @@ def module_parse_test() -> None:
     print_header("Parser Test — paste a log line")
     hint("Shows exactly how OLogX classifies a line. Empty line to finish.")
     while True:
-        try:
-            line = input(color("  [»] line: ", C.CYAN))
-        except EOFError:
-            return
+        line = input(color("  [»] line: ", C.CYAN))
         if not line.strip():
             return
         ev = parse_line(line, "generic")
@@ -313,7 +317,7 @@ def module_parse_test() -> None:
             continue
         for k, v in _jsonable_event(ev).items():
             if v not in ("", 0, None) and k != "msg":
-                print(f"  │ {k:<10} {color(str(v)[:100], C.CYAN)}")
+                print(f"  │ {k:<10} {color(plain(v), C.CYAN)}")
 
 def module_settings() -> None:
     while True:
@@ -321,7 +325,7 @@ def module_settings() -> None:
         info(f"Config file: {_CONFIG_FILE}")
         keys = list(_DEFAULT_CONFIG)
         for i, k in enumerate(keys, 1):
-            print(f"  {color(f'[{i}]', C.GREEN):<{5 if no_color() else 14}}  {k:<17} {color(str(CONFIG[k])[:60], C.CYAN)}")
+            print(f"  {color(f'[{i}]', C.GREEN):<{5 if no_color() else 14}}  {k:<17} {color(str(CONFIG[k]), C.CYAN)}")
         print(f"  {color('[R]', C.YELLOW)}  Reset defaults")
         print(f"  {color('[B]', C.RED)}  Back")
         ch = ask("Choose").upper()
@@ -345,8 +349,8 @@ def module_settings() -> None:
                         raise ValueError("must be 0.01–1000")
                 elif isinstance(cur, int):
                     nv = int(v)
-                    if nv < 0:
-                        raise ValueError("must be ≥ 0")
+                    if nv < (0 if k.startswith(("work_hours", "default_year")) else 1):
+                        raise ValueError("too small")
                     if k.startswith("work_hours") and not 0 <= nv <= 24:
                         raise ValueError("hour must be 0–24")
                 else:
@@ -380,7 +384,7 @@ def module_about() -> None:
               "journalctl text & JSON export (-o short / short-iso / json)",
               "Apache / Nginx access — combined, common, vhost_combined",
               "Apache / Nginx error logs", "JSON lines, key=value, generic line logs",
-              "Any of the above gzip-compressed (.gz) — streamed, never fully loaded"):
+              "Any of the above packed (.gz, .bz2, .xz) — streamed, never fully loaded"):
         print(f"  │ {color('•', C.GREEN)} {f}")
     print()
     hint("Geo classification is offline only: private / loopback / bogon / public.")

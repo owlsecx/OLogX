@@ -2,14 +2,14 @@ from __future__ import annotations
 
 import sys
 import time
-import traceback
 
 from .identity_constants import __website__
 from .banner import banner
 from .colour_design_system import C, clear, color, no_color, pause, terminal_width
+from .config import CONFIG_PROBLEMS
 from .interactive_modules import module_about, module_baseline, module_filters, module_full, module_ioc, module_last, module_parse_test, module_settings, module_sources, module_ssh, module_stats, module_timeline, module_web
 from .session_state import Session
-from .ui_primitives import err, hint, info, warn
+from .ui_primitives import err, info, warn
 
 # ═══════════════════════════════════════════════════════════════
 # MENU
@@ -26,7 +26,7 @@ _MENU_ITEMS = [
     ("7",  C.MAGENTA, "Statistics",          "top talkers, URIs, geo, histogram"),
     ("8",  C.MAGENTA, "Baseline / Diff",     "daily digests & spike report"),
     ("9",  C.BLUE,    "Filters",             "host / user / IP / service / since"),
-    ("10", C.BLUE,    "Last Report",         "export TXT/CSV/JSON, clipboard"),
+    ("10", C.BLUE,    "Last Report",         "export TXT/CSV/JSON/HTML, clipboard"),
     ("11", C.BLUE,    "Parser Test",         "see how a line is classified"),
     ("S",  C.YELLOW,  "Settings",            "thresholds, windows, save dir ..."),
     ("A",  C.YELLOW,  "About",               "version, detections, formats"),
@@ -50,6 +50,10 @@ _DISPATCH = {
 }
 
 def main_menu() -> None:
+    for problem in CONFIG_PROBLEMS:
+        warn(problem)
+    if CONFIG_PROBLEMS:
+        pause()
     while True:
         clear(); banner()
         if Session.sources:
@@ -61,11 +65,7 @@ def main_menu() -> None:
             print(f"  {color('['+key+']', clr):<{14 if no_color() else 23}}{color(f'{label:<20}', C.WHITE)} {desc_s}")
         print()
         print(color("─" * min(terminal_width(), 70), C.CYAN))
-        try:
-            choice = input(color("[»] Select option: ", C.YELLOW)).strip().upper()
-        except EOFError:
-            print(color(f"\n  [✔] Goodbye! — {__website__}\n", C.GREEN))
-            return
+        choice = input(color("[»] Select option: ", C.YELLOW)).strip().upper()
         if choice == "X":
             print(color(f"\n  [✔] Goodbye! — {__website__}\n", C.GREEN))
             sys.exit(0)
@@ -76,16 +76,9 @@ def main_menu() -> None:
                 fn()
             except KeyboardInterrupt:
                 warn("Operation cancelled.")
-            except EOFError:
-                print()
-            except Exception as e:      # never crash the menu
-                err(f"Unexpected error: {e}")
-                hint("Please report with the traceback below to " + __website__)
-                traceback.print_exc(limit=3)
-            try:
-                pause()
-            except EOFError:
-                return
+            except (OSError, ValueError) as e:
+                err(str(e))
+            pause()
         else:
             err(f"Unknown option '{choice}'.")
             time.sleep(1)

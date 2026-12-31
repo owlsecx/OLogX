@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional, Set
 
 from .identity_constants import __version__
 from .config import CONFIG, _BASELINE_DIR
-from .detect_auth import _FAIL_ACTIONS, _repeat
+from .detect_auth import _repeat, login_attempts
 from .detect_web import _SENSITIVE_RE
 from .finding_model import finding
 from .ui_primitives import err, stamp
@@ -22,6 +22,7 @@ def digest_counts(events: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
     """Per-day counters for key security metrics."""
     days: Dict[str, Counter] = defaultdict(Counter)
     ip_sets: Dict[str, Set[str]] = defaultdict(set)
+    attempts = {id(ev) for ev in login_attempts(events)}
     for ev in events:
         ts = ev.get("ts")
         if not ts:
@@ -30,7 +31,7 @@ def digest_counts(events: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
         c = days[d]
         c["events"] += 1
         act = ev.get("action", "")
-        if act in _FAIL_ACTIONS:
+        if id(ev) in attempts:
             c["auth_fail"] += _repeat(ev)
         elif act == "ssh_accepted":
             c["auth_ok"] += 1
@@ -47,7 +48,7 @@ def digest_counts(events: List[Dict[str, Any]]) -> Dict[str, Dict[str, int]]:
                 c["http_4xx"] += 1
             elif s >= 500:
                 c["http_5xx"] += 1
-            if _SENSITIVE_RE.search(ev.get("uri") or ""):
+            if s >= 400 and _SENSITIVE_RE.search(ev.get("uri") or ""):
                 c["probes"] += 1
         if ev.get("ip"):
             ip_sets[d].add(ev["ip"])
@@ -68,8 +69,9 @@ def save_baseline(events: List[Dict[str, Any]], name: str = "default",
     data: Dict[str, Any] = {"tool": "OLogX", "version": __version__, "days": {}}
     if p.exists():
         old = load_baseline(str(p))
-        if old:
-            data = old
+        if old is None:                         # do not write over what cannot be read
+            return None
+        data = old
     days = data.setdefault("days", {})
     days.update(digest_counts(events))
     for k in sorted(days)[:-90]:
@@ -86,7 +88,7 @@ def save_baseline(events: List[Dict[str, Any]], name: str = "default",
 def load_baseline(path: str) -> Optional[Dict[str, Any]]:
     try:
         d = json.loads(Path(path).expanduser().read_text(encoding="utf-8"))
-        if isinstance(d, dict) and isinstance(d.get("days"), dict):
+        if isinstance(d, dict) and isinstance(d.get("days"), dict) and all(isinstance(v, dict) and all(isinstance(n, int) for n in v.values()) for v in d["days"].values()):
             return d
         err("Not an OLogX baseline file.")
     except (OSError, ValueError) as e:

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from .colour_design_system import C, color
 from .config import CONFIG
-from .detect_auth import _FAIL_ACTIONS, _repeat
+from .detect_auth import _repeat, login_attempts
 from .finding_model import iso
 from .ip_helpers import geo_class
 
@@ -31,6 +31,7 @@ def compute_stats(events: List[Dict[str, Any]], top: Optional[int] = None) -> Di
     hourly: Counter = Counter()
     daily: Counter = Counter()
     bytes_by_ip: Counter = Counter()
+    attempts = {id(ev) for ev in login_attempts(events)}
     first: Optional[datetime] = None
     last: Optional[datetime] = None
     for ev in events:
@@ -38,7 +39,7 @@ def compute_stats(events: List[Dict[str, Any]], top: Optional[int] = None) -> Di
         if ip:
             ips[ip] += 1
             geo[geo_class(ip)] += 1
-            if ev.get("action") in _FAIL_ACTIONS:
+            if id(ev) in attempts:
                 fail_ips[ip] += _repeat(ev)
         if ev.get("kind") == "http":
             if ev.get("uri"):

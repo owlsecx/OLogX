@@ -1,13 +1,16 @@
 from __future__ import annotations
 
 import csv
+import html
 import io
 import json
 import textwrap
 from datetime import datetime
 from typing import Any, Dict, List
 
+from .htmlkit import html_bars, html_chip, html_page, html_search, html_table, html_tiles
 from .identity_constants import __author__, __edition__, __version__, __website__
+from .analysis_driver import notes
 from .colour_design_system import _strip_ansi
 from .filters_pipeline import sort_timeline
 from .finding_model import SEVERITIES, iso, sev_at_least
@@ -16,7 +19,7 @@ from .statistics import ascii_histogram
 from .ui_primitives import stamp
 
 # ═══════════════════════════════════════════════════════════════
-# EXPORT (TXT / CSV / JSON)
+# EXPORT (TXT / CSV / JSON / HTML)
 # ═══════════════════════════════════════════════════════════════
 
 
@@ -32,6 +35,7 @@ def report_to_txt(rep: Dict[str, Any], include_timeline: bool = False) -> str:
     L.append(f" Range     : {st['first']} → {st['last']}   Events: {st['events']:,}")
     if rep.get("iocs"):
         L.append(f" IOCs      : {rep['iocs']}")
+    L.extend(f" Note      : {n}" for n in notes(rep))
     L.append("=" * 72)
     cnt = sev_summary(rep["findings"])
     L.append(" Summary: " + "  ".join(f"{s.upper()}={cnt.get(s, 0)}" for s in SEVERITIES))
@@ -49,7 +53,7 @@ def report_to_txt(rep: Dict[str, Any], include_timeline: bool = False) -> str:
         if f.get("detail"):
             L.extend("     " + x for x in textwrap.wrap(f["detail"], 66))
         if f.get("evidence"):
-            L.append(f"     evidence: {f['evidence'][:200]}")
+            L.append(f"     evidence: {f['evidence']}")
         if f.get("fix"):
             L.append(f"     fix: {f['fix']}")
     if not rep["findings"]:
@@ -101,10 +105,32 @@ def _jsonable_event(e: Dict[str, Any]) -> Dict[str, Any]:
 
 def report_to_json(rep: Dict[str, Any], include_events: bool = False) -> str:
     out = {k: v for k, v in rep.items() if k != "events"}
+    out["notes"] = notes(rep)
     out["severity_counts"] = dict(sev_summary(rep["findings"]))
     if include_events:
         out["events"] = [_jsonable_event(e) for e in sort_timeline(rep["events"])]
-    return json.dumps(out, indent=2, default=str)
+    return json.dumps(out, indent=2, default=str, ensure_ascii=False)
+
+def report_to_html(rep: Dict[str, Any], include_events: bool = False) -> str:
+    """Self-contained page; everything from the logs is escaped."""
+    st, cnt = rep["stats"], sev_summary(rep["findings"])
+    body = html_tiles([(s.capitalize(), cnt.get(s, 0), "") for s in SEVERITIES] + [("Events", f"{st['events']:,}", f"{len(rep['ingest']['files'])} file(s)"), ("Addresses", f"{st['unique_ips']:,}", "")])
+    body += "".join(f"<p>{html.escape(n)}</p>" for n in notes(rep)) + html_search("Filter by address, user or text…")
+    rows = [[(html_chip(f["severity"].upper(), f["severity"]), ""), f["title"], f["detail"], f["first"], f["last"], f["count"], f["technique"], f["evidence"], f["fix"]] for f in rep["findings"]]
+    body += "<h2>Findings</h2>" + (html_table(["Severity", "Finding", "Detail", "First", "Last", "Count", "ATT&CK", "Evidence", "Fix"], rows, True) if rows else "<p>none</p>")
+    for title, key in (("Most active addresses", "top_ips"), ("Failed logins by address", "top_fail_ips"), ("Users", "top_users"), ("Paths", "top_uris")):
+        if st.get(key):
+            body += html_bars(title, st[key])
+    if any(st["hourly"].values()):
+        body += html_bars("Events by hour", [(f"{h:02d}:00", n) for h, n in st["hourly"].items()])
+    if include_events:
+        events = sort_timeline(rep["events"])
+        rows = [[iso(e["ts"]), e["source"], e["line"], e["service"] or e["kind"], e["action"], e["user"], e["ip"], f"{e['method']} {e['uri']} → {e['status']}" if e["kind"] == "http" else e["msg"]] for e in events[:20000]]
+        body += "<h2>Timeline</h2>" + html_table(["Time", "File", "Line", "Service", "Action", "User", "Address", "Text"], rows, True)
+        if len(events) > 20000:
+            body += f"<p>{len(events) - 20000:,} more events, see JSON or CSV</p>"
+    return html_page("OLogX", __version__, f"{__author__} · {__website__}", "Log analysis",
+                     [("Generated", rep.get("generated", stamp())), ("Range", f"{st['first']} to {st['last']}"), ("Filters", rep.get("filters")), ("Mode", rep.get("mode"))], body)
 
 def critical_digest(rep: Dict[str, Any], floor: str = "high") -> str:
     """Plain-text block of the most important findings (for clipboard / tickets)."""

@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Any, Dict, Optional, Tuple
 
 from .event_model import new_event
-from .ip_helpers import _IPV4_RE, valid_ip
+from .ip_helpers import _IPV4_RE, norm_ip, valid_ip
 from .parsers_syslog import parse_auth_message, parse_syslog_line
 from .parsers_web import _REQ_RE, parse_access_line, parse_weberror_line
 from .time_parsing import parse_clf_ts, parse_iso_ts, parse_syslog_ts
@@ -83,6 +83,7 @@ def _map_fields(d: Dict[str, Any]) -> Dict[str, Any]:
     # A journald JSON export: re-parse the MESSAGE through the auth classifier
     if ev["msg"] and ev["service"] and ev["kind"] == "structured":
         ts, host = ev["ts"], ev["host"]
+        ev["pid"] = str(low.get("_pid") or low.get("syslog_pid") or low.get("pid") or "")
         parse_auth_message(ev, ev["service"], ev["msg"])
         ev["ts"], ev["host"] = ts, host
     return ev
@@ -154,12 +155,15 @@ _PARSER_CHAIN = {
 }
 
 def parse_line(line: str, fmt: str = "generic") -> Optional[Dict[str, Any]]:
-    """Parse one line with the preferred chain; never raises."""
-    for fn in _PARSER_CHAIN.get(fmt, _PARSER_CHAIN["generic"]):
+    """Parse one line with the preferred chain, then with all others; never raises."""
+    first = _PARSER_CHAIN.get(fmt, ())[:-1]
+    for fn in first + tuple(x for x in (parse_weberror_line,) + _PARSER_CHAIN["generic"] if x not in first):
         try:
             ev = fn(line)
         except Exception:     # a single malformed line must never kill a run
             ev = None
         if ev is not None:
+            if ev.get("ip"):
+                ev["ip"] = norm_ip(ev["ip"])
             return ev
     return None

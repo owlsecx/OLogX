@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import grp
 import re
 from collections import Counter, defaultdict, deque
 from datetime import datetime
@@ -51,6 +50,29 @@ def _repeat(ev: Dict[str, Any]) -> int:
     except (TypeError, ValueError):
         return 1
 
+def login_attempts(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """One event per attempt: for a single wrong password sshd writes "Invalid user",
+    PAM writes "authentication failure" and sshd "Failed password"."""
+    spoken: Dict[Any, bool] = {}
+    key = lambda ev: (ev.get("host"), ev.get("pid")) if ev.get("pid") and ev.get("service") == "sshd" else None
+    for ev in events:
+        k = key(ev)
+        if k and ev.get("action") in _FAIL_ACTIONS:
+            spoken[k] = spoken.get(k, False) or ev["action"] == "ssh_failed"
+    out = []
+    counted: Set[Any] = set()
+    for ev in events:
+        if ev.get("action") not in _FAIL_ACTIONS:
+            continue
+        k = key(ev)
+        if ev["action"] == "ssh_failed":
+            if ev.get("method") != "none":      # only a question which ways there are
+                out.append(ev)
+        elif k is None or not spoken[k] and k not in counted:
+            counted.add(k)
+            out.append(ev)
+    return out
+
 def detect_auth(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
     thr = max(2, int(CONFIG.get("bf_threshold", 5)))
@@ -66,12 +88,16 @@ def detect_auth(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     last_fail: Dict[Tuple[str, str], Tuple[datetime, int]] = {}
     fail_count_ip: Counter = Counter()
 
+    attempts = {id(ev) for ev in login_attempts(events)}
+    recent = max(win, 3600)                     # seconds in which failures belong to a login
     for ev in events:
         act = ev.get("action")
         ts = ev.get("ts")
         ip = ev.get("ip") or ""
         user = ev.get("user") or ""
-        if act in _FAIL_ACTIONS and ip:
+        if act == "ssh_invalid_user" and ip:
+            invalid_by_ip[ip].add(user)
+        if id(ev) in attempts and ip:
             n = _repeat(ev)
             if ts:
                 fails_by_ip[ip].extend([ts] * n)
@@ -83,16 +109,18 @@ def detect_auth(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 fails_by_user[user] += n
             if act == "ssh_invalid_user" or ev.get("invalid"):
                 invalid_by_ip[ip].add(user)
-            prev = last_fail.get((ip, user))
-            last_fail[(ip, user)] = (ts or datetime.min, (prev[1] if prev else 0) + n)
-            last_fail[(ip, "*")] = (ts or datetime.min, last_fail.get((ip, "*"), (None, 0))[1] + n)
+            # an agent offers one key after the other, that is no guessing
+            for k in ((ip, user), (ip, "*")) if ts and ev.get("method") != "publickey" else ():
+                prev = last_fail.get(k)
+                fresh = prev is not None and (ts - prev[0]).total_seconds() <= recent
+                last_fail[k] = (ts, (prev[1] if fresh else 0) + n)
         elif act == "ssh_accepted":
-            pf = last_fail.get((ip, user)) or last_fail.get((ip, "*"))
-            if pf and pf[1] >= max(3, thr // 2):
+            pf = max((last_fail[k] for k in ((ip, user), (ip, "*")) if k in last_fail), key=lambda x: x[1], default=None)
+            if pf and ts and (ts - pf[0]).total_seconds() <= recent and pf[1] >= max(3, thr // 2):
                 sev = "critical" if pf[1] >= thr else "high"
                 out.append(finding(
                     "ssh_success_after", sev,
-                    f"{user}@{ev.get('host') or '?'} logged in from {ip} after {pf[1]} failures",
+                    f"{user}@{ev.get('host') or '?'} logged in from {ip or '?'} after {pf[1]} failures",
                     "A successful authentication immediately following repeated failures from the "
                     "same source is a strong indicator of a guessed credential.",
                     ip=ip, user=user, host=ev.get("host", ""), count=pf[1], first=pf[0], last=ts,
@@ -162,11 +190,11 @@ def detect_auth(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return out
 
 _SUSPICIOUS_CMD_RE = re.compile(
-    r"(curl|wget)\s[^|;]*\|\s*(ba|z|da)?sh|base64\s+-d|/dev/tcp/|nc\s+-[a-z]*e\s|ncat\s|socat\s|"
-    r"python[23]?\s+-c|perl\s+-e|chmod\s+[0-7]*[67][0-7]*\s+/tmp|/tmp/\.[^\s/]+|/dev/shm/|"
-    r"mkfifo|xmrig|minerd|cryptonight|stratum\+tcp", re.I)
-_SHELL_CMD_RE = re.compile(r"(^|/)(ba|z|da|fi|k|tc)?sh(\s|$)|\bsu\s*(-|$)|-i\s*$|\bvisudo\b|"
-                           r"/etc/(sudoers|shadow|passwd)\b", re.I)
+    r"\b(curl|wget)\s[^|;]*\|\s*(sudo\s+)?(ba|z|da)?sh\b|/dev/tcp/|\b(nc|ncat|netcat)\s+(-\S+\s+)*-[a-z]*[ec][a-z]*\s|"
+    r"\bsocat\b.*\bexec:|\bxmrig\b|\bminerd\b|cryptonight|stratum\+tcp|/tmp/\.[^\s/]+|/dev/shm/\S", re.I)
+_ODD_CMD_RE = re.compile(r"\bbase64\s+(-d|--decode)\b|\bmkfifo\b|\bchmod\s+\S*([4267][0-7]{3}|\+s)\S*\s+/tmp|\b(python[23]?|perl|ruby)\s+-[ce]\s", re.I)
+_SHELL_CMD_RE = re.compile(r"(^|/)(ba|z|da|fi|k|tc)?sh(\s+-\w+)?\s*$|(^|/)su(\s+-?\S*)?\s*$|(^|/)visudo\b|"
+                           r"/etc/(sudoers|shadow)\b", re.I)
 
 def detect_priv(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
@@ -188,13 +216,13 @@ def detect_priv(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 seen_shell.add((user, cmd))
                 out.append(finding(
                     "sudo_shell", "medium", f"{user} ran privileged shell/sensitive file via sudo",
-                    f"COMMAND={cmd[:160]}", user=user, host=ev.get("host", ""), count=1,
+                    f"COMMAND={cmd}", user=user, host=ev.get("host", ""), count=1,
                     first=ts, last=ts, evidence=ev.get("raw", ""),
                     fix="Confirm this was authorized; restrict sudoers to specific commands."))
-            if _SUSPICIOUS_CMD_RE.search(cmd):
+            if _SUSPICIOUS_CMD_RE.search(cmd) or _ODD_CMD_RE.search(cmd):
                 out.append(finding(
-                    "sudo_shell", "critical", f"Suspicious command executed as root by {user}",
-                    f"COMMAND={cmd[:200]}", user=user, host=ev.get("host", ""), count=1,
+                    "sudo_shell", "critical" if _SUSPICIOUS_CMD_RE.search(cmd) else "medium", f"Suspicious command executed as root by {user}",
+                    f"COMMAND={cmd}", user=user, host=ev.get("host", ""), count=1,
                     first=ts, last=ts, evidence=ev.get("raw", ""),
                     fix="Isolate host, capture memory/disk, investigate the dropped payload."))
         elif act == "su_ok" and ev.get("target", "root") == "root":
@@ -234,7 +262,7 @@ def detect_priv(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                 seen_cron.add(cmd)
                 out.append(finding(
                     "cron_suspicious", "high", f"Suspicious cron job for {user}",
-                    f"CMD={cmd[:200]}", user=user, host=ev.get("host", ""), count=1,
+                    f"CMD={cmd}", user=user, host=ev.get("host", ""), count=1,
                     first=ts, last=ts, evidence=ev.get("raw", ""),
                     fix="Inspect crontab -l -u USER and /etc/cron.*; remove persistence."))
         if ts and act in ("ssh_accepted", "sudo_cmd", "su_ok", "user_add", "group_member"):
@@ -253,7 +281,7 @@ def detect_priv(events: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for user, lst in off_hours.items():
         acts = Counter(e.get("action") for e in lst)
         out.append(finding(
-            "off_hours", "medium" if len(lst) >= 3 else "low",
+            "off_hours", "low",
             f"Off-hours activity by {user}: {len(lst)} event(s)",
             f"Outside {whs:02d}:00–{whe:02d}:00 — " + ", ".join(f"{a}×{c}" for a, c in acts.items()),
             user=user, host=lst[0].get("host", ""), count=len(lst), first=lst[0].get("ts"),

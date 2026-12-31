@@ -46,6 +46,15 @@ def geo_class(ip: str) -> str:
         _GEO_CACHE[ip] = res
     return res
 
+def norm_ip(text: str) -> str:
+    """One spelling for every address; an IPv4 address inside an IPv6 one is that address."""
+    try:
+        a = ipaddress.ip_address(text.strip("[]").split("%")[0])
+    except ValueError:
+        return text
+    mapped = getattr(a, "ipv4_mapped", None)
+    return str(mapped or a)
+
 def valid_ip(s: str) -> bool:
     try:
         ipaddress.ip_address(s.strip("[]"))

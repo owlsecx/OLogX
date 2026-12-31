@@ -1,9 +1,13 @@
 from __future__ import annotations
 
+import bz2
 import gzip
 import io
+import lzma
+import os
 import re
 import time
+import zlib
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
@@ -12,15 +16,16 @@ from .config import CONFIG
 from .parsers_structured import _KV_RE
 from .parsers_syslog import _ISO_SYSLOG_RE, _SYSLOG_RE
 from .parsers_web import _ACCESS_RE, _APACHE_ERR_RE, _NGINX_ERR_RE
+from .ui_primitives import err
 
 # ═══════════════════════════════════════════════════════════════
-# INGEST — STREAMING READERS (plain + gzip)
+# INGEST — STREAMING READERS (plain, gzip, bzip2, xz)
 # ═══════════════════════════════════════════════════════════════
 
 
 _LOG_NAME_HINTS = ("auth", "secure", "syslog", "messages", "access", "error", "journal",
                    "kern", "daemon", "cron", "nginx", "apache", "httpd", "log")
-_SKIP_SUFFIXES = (".zip", ".xz", ".bz2", ".zst", ".tar", ".png", ".jpg", ".pdf", ".db",
+_SKIP_SUFFIXES = (".zip", ".tar", ".png", ".jpg", ".pdf", ".db",
                   ".sqlite", ".pyc", ".so", ".bin", ".exe")
 
 class IngestStats:
@@ -34,81 +39,83 @@ class IngestStats:
         self.errors: List[str] = []
         self.by_format: Counter = Counter()
         self.truncated = False
+        self.loose = 0                  # lines of no known format
+        self.no_time = 0                # left out by a time filter for want of a time
+        self.year_assumed = 0
         self.started = time.time()
 
     def as_dict(self) -> Dict[str, Any]:
         return {
             "files": self.files, "lines": self.lines, "parsed": self.parsed,
-            "unparsed": self.unparsed, "bytes": self.bytes, "errors": self.errors[:50],
+            "unparsed": self.unparsed, "bytes": self.bytes, "errors": self.errors, "loose": self.loose, "no_time": self.no_time,
+            "year_assumed": self.year_assumed,
             "formats": dict(self.by_format), "truncated": self.truncated,
             "seconds": round(time.time() - self.started, 2),
         }
 
-def is_gzip(path: Path) -> bool:
+_OPENERS = ((b"\x1f\x8b", gzip.open), (b"BZh", bz2.open), (b"\xfd7zXZ\x00", lzma.open))
+
+def is_packed(path: Path) -> bool:
     try:
         with open(path, "rb") as f:
-            return f.read(2) == b"\x1f\x8b"
+            return f.read(6).startswith(tuple(mark for mark, _ in _OPENERS))
     except OSError:
         return False
 
 def open_log(path: Path) -> io.TextIOBase:
-    """Open plain or gzip log as a text stream — never loads the whole file."""
-    if is_gzip(path):
-        return io.TextIOWrapper(gzip.open(path, "rb"), encoding="utf-8", errors="replace")
-    return open(path, "r", encoding="utf-8", errors="replace")
+    """Open a plain or packed log as a text stream — never loads the whole file.
+    Raises ValueError for one that is no text."""
+    with open(path, "rb") as f:
+        head = f.read(6)
+    opener = next((o for mark, o in _OPENERS if head.startswith(mark)), open)
+    with opener(path, "rb") as f:
+        start = f.read(4096)
+    if start.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return io.TextIOWrapper(opener(path, "rb"), encoding="utf-16", errors="replace")
+    if b"\0" in start:
+        raise ValueError("no text file")
+    return io.TextIOWrapper(opener(path, "rb"), encoding="utf-8-sig", errors="replace")
+
+# a log holds what strangers sent: nothing of it may reach the terminal as a command
+_CONTROL = {c: "?" for c in [*range(32), *range(127, 160)]}
+_CONTROL[9] = " "
 
 def iter_lines(path: Path, stats: Optional[IngestStats] = None) -> Iterator[Tuple[int, str]]:
-    """Yield (lineno, line) pairs, stripping newline; tolerant to I/O errors."""
+    """Yield (lineno, line) pairs without control characters. What cannot be read is
+    noted in stats, or raised if there are none."""
     maxlen = int(CONFIG.get("max_line_len", 16384))
-    try:
-        fh = open_log(path)
-    except OSError as e:
-        if stats is not None:
-            stats.errors.append(f"{path}: {e}")
-        return
     n = 0
     try:
-        with fh:
+        with open_log(path) as fh:
             for raw in fh:
                 n += 1
                 if stats is not None:
                     stats.bytes += len(raw)
-                line = raw.rstrip("\r\n")
-                if len(line) > maxlen:
-                    line = line[:maxlen]
-                yield n, line
-    except (OSError, EOFError, gzip.BadGzipFile if hasattr(gzip, "BadGzipFile") else OSError) as e:
-        if stats is not None:
-            stats.errors.append(f"{path}: read error at line {n}: {e}")
-    except UnicodeError as e:
-        if stats is not None:
-            stats.errors.append(f"{path}: decode error at line {n}: {e}")
+                yield n, raw.rstrip("\r\n")[:maxlen].translate(_CONTROL)
+    except (OSError, EOFError, zlib.error, lzma.LZMAError, ValueError) as e:
+        if stats is None:
+            raise
+        stats.errors.append(f"{path}: " + (f"not readable after line {n}: " if n else "") + str(getattr(e, "strerror", None) or e))
 
 def discover_files(directory: Path, recursive: bool = True) -> List[Path]:
     """Find log-looking files under a directory (rotated .1 / .gz included)."""
     out: List[Path] = []
-    try:
-        it = directory.rglob("*") if recursive else directory.glob("*")
-        for p in it:
-            try:
-                if not p.is_file():
-                    continue
-            except OSError:
+    for root, dirs, names in os.walk(directory, onerror=lambda e: err(f"{e.filename}: {e.strerror}")):
+        if not recursive:
+            dirs.clear()
+        for name in names:
+            p, low = Path(root) / name, name.lower()
+            if low.endswith(_SKIP_SUFFIXES) or not p.is_file():
                 continue
-            name = p.name.lower()
-            if name.endswith(_SKIP_SUFFIXES):
-                continue
-            if any(h in name for h in _LOG_NAME_HINTS) or re.search(r"\.\d+(\.gz)?$", name) \
-                    or name.endswith((".gz", ".txt", ".jsonl", ".ndjson")):
+            if any(h in low for h in _LOG_NAME_HINTS) or re.search(r"\.\d+(\.(gz|xz|bz2))?$", low) \
+                    or low.endswith((".gz", ".xz", ".bz2", ".txt", ".jsonl", ".ndjson")):
                 out.append(p)
-    except OSError:
-        pass
     return sorted(out)
 
 def sniff_format(path: Path) -> str:
     """Guess a log format from the first non-empty lines."""
     sample: List[str] = []
-    for _, line in iter_lines(path):
+    for _, line in iter_lines(path, IngestStats()):       # what is wrong with it is told when it is read
         if line.strip():
             sample.append(line)
         if len(sample) >= 25:

@@ -19,7 +19,8 @@ from .ui_primitives import progress_bar
 
 
 class Filters:
-    """Event filter applied while streaming (cheap checks first)."""
+    """Event filter applied while streaming (cheap checks first).
+    Raises ValueError for a filter that cannot work."""
     def __init__(self, since: Optional[datetime] = None, until: Optional[datetime] = None,
                  host: str = "", user: str = "", ip: str = "", service: str = "",
                  kinds: Optional[Set[str]] = None, grep: str = "") -> None:
@@ -31,14 +32,14 @@ class Filters:
         if grep:
             try:
                 self.grep = re.compile(grep, re.I)
-            except re.error:
-                self.grep = re.compile(re.escape(grep), re.I)
+            except re.error as e:
+                raise ValueError(f"not a valid pattern: {grep} ({e})") from e
         self._net = None
-        if self.ip and "/" in self.ip:
+        if self.ip:
             try:
                 self._net = ipaddress.ip_network(self.ip, strict=False)
-            except ValueError:
-                self._net = None
+            except ValueError as e:
+                raise ValueError(f"no address or network: {self.ip}") from e
 
     def active(self) -> bool:
         return any([self.since, self.until, self.host, self.user, self.ip, self.service,
@@ -63,9 +64,7 @@ class Filters:
         if self.kinds and ev.get("kind") not in self.kinds:
             return False
         ts = ev.get("ts")
-        if self.since and ts and ts < self.since:
-            return False
-        if self.until and ts and ts > self.until:
+        if self.since and (ts is None or ts < self.since) or self.until and (ts is None or ts > self.until):
             return False
         if self.host and self.host not in str(ev.get("host", "")).lower():
             return False
@@ -75,14 +74,10 @@ class Filters:
         if self.service and self.service not in str(ev.get("service", "")).lower():
             return False
         if self.ip:
-            evip = str(ev.get("ip", ""))
-            if self._net is not None:
-                try:
-                    if ipaddress.ip_address(evip) not in self._net:
-                        return False
-                except ValueError:
+            try:
+                if ipaddress.ip_address(str(ev.get("ip", ""))) not in self._net:
                     return False
-            elif evip != self.ip:
+            except ValueError:
                 return False
         if self.grep and not self.grep.search(str(ev.get("msg", "")) + " " + str(ev.get("uri", ""))):
             return False
@@ -100,16 +95,15 @@ def load_events(paths: List[Path], flt: Optional[Filters] = None, fmt: str = "au
     total = len(paths)
     for idx, path in enumerate(paths, 1):
         try:
-            if not path.exists() or not path.is_file():
+            if not path.is_file():
                 stats.errors.append(f"{path}: not a readable file")
                 continue
         except OSError as e:
             stats.errors.append(f"{path}: {e}")
             continue
         ffmt = sniff_format(path) if fmt == "auto" else fmt
-        if ffmt == "empty":
-            stats.files.append(str(path))
-            continue
+        if ffmt == "empty":                              # or unreadable: reading it says why
+            ffmt = "generic"
         stats.files.append(str(path))
         stats.by_format[ffmt] += 1
         if live:
@@ -126,12 +120,16 @@ def load_events(paths: List[Path], flt: Optional[Filters] = None, fmt: str = "au
                 stats.unparsed += 1
                 continue
             stats.parsed += 1
+            stats.loose += ev.get("kind") == "generic"
+            stats.year_assumed += bool(ev.pop("year_assumed", False))
             ev["source"], ev["line"] = src, lineno
+            ev["file"] = idx
             if ev["ts"] is not None and last_ts is not None and ev["ts"] < last_ts - timedelta(hours=1):
                 ev["backwards"] = int((last_ts - ev["ts"]).total_seconds())
             if ev["ts"] is not None:
                 last_ts = ev["ts"]
             if flt is not None and not flt.match(ev):
+                stats.no_time += ev["ts"] is None and bool(flt.since or flt.until)
                 continue
             if len(events) >= cap:
                 stats.truncated = True

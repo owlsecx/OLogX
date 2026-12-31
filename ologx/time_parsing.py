@@ -33,10 +33,14 @@ def parse_syslog_ts(mon: str, day: str, hms: str) -> Optional[datetime]:
         if not m:
             return None
         hh, mm, ss = (int(x) for x in hms.split(":")[:3])
-        dt = datetime(_year(), m, int(day), hh, mm, ss)
+        year = _year()
+        if m == 2 and int(day) == 29:           # only a leap year can be meant
+            while year % 4 or year % 100 == 0 and year % 400:
+                year -= 1
+        dt = datetime(year, m, int(day), hh, mm, ss)
         # Syslog lines from December read in January belong to last year.
         if dt > datetime.now() + timedelta(days=2):
-            dt = dt.replace(year=dt.year - 1)
+            dt = dt.replace(year=dt.year - (4 if m == 2 and int(day) == 29 else 1))
         return dt
     except (ValueError, TypeError):
         return None

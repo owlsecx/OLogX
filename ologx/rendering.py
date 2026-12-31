@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import sys
 import textwrap
 from collections import Counter
 from typing import Any, Dict, List
 
+from .analysis_driver import notes
 from .colour_design_system import C, color, terminal_width
-from .config import CONFIG
 from .filters_pipeline import sort_timeline
 from .finding_model import SEVERITIES, _SEV_COLOR, iso, sev_label
 from .ip_helpers import geo_class
@@ -31,18 +32,19 @@ def render_ingest(rep: Dict[str, Any]) -> None:
         print(f"  │ Time range : {st['first']} → {st['last']}")
     if rep.get("iocs"):
         print(f"  │ IOCs       : {rep['iocs']}")
-    if ing["truncated"]:
-        warn(f"Event cap reached ({CONFIG.get('max_events')}) — later lines were not kept.")
-    for e in ing["errors"][:5]:
-        warn(e)
+    for note in notes(rep):
+        warn(note, sys.stdout)
 
 def sev_summary(findings: List[Dict[str, Any]]) -> Counter:
     return Counter(f["severity"] for f in findings)
 
-def render_findings(findings: List[Dict[str, Any]], limit: int = 200, verbose: bool = True) -> None:
+def render_findings(findings: List[Dict[str, Any]], limit: int = 200, verbose: bool = True, judged: bool = True) -> None:
     section(f"Findings ({len(findings)})")
     if not findings:
-        ok("No suspicious activity detected with the current thresholds.")
+        if judged:
+            ok("No suspicious activity detected with the current thresholds.")
+        else:
+            warn("Nothing could be judged.", sys.stdout)
         return
     cnt = sev_summary(findings)
     print("  │ " + "  ".join(color(f"{s.upper()}:{cnt.get(s, 0)}", _SEV_COLOR[s]) for s in SEVERITIES))
@@ -60,7 +62,7 @@ def render_findings(findings: List[Dict[str, Any]], limit: int = 200, verbose: b
             if meta:
                 print("  │     " + color(" │ ".join(meta), C.DIM))
             if f.get("detail"):
-                for ln in textwrap.wrap(f["detail"], max(40, min(terminal_width(), 110) - 10))[:3]:
+                for ln in textwrap.wrap(f["detail"], max(40, min(terminal_width(), 110) - 10)):
                     print("  │     " + color(ln, C.DIM))
             if f.get("fix"):
                 print("  │     " + color("→ " + f["fix"], C.BLUE))
@@ -125,11 +127,13 @@ _ACTION_CLR = {
 }
 
 def timeline_line(ev: Dict[str, Any], colored: bool = False) -> str:
+    """Shortened for the screen (colored), complete for a file"""
+    cut = lambda text, n: text if not colored or len(text) <= n else text[:n - 1] + "…"
     ts = iso(ev.get("ts")) or "????-??-?? ??:??:??"
-    svc = (ev.get("service") or ev.get("kind") or "?")[:8]
+    svc = (ev.get("service") or ev.get("kind") or "?")
     act = ev.get("action") or ""
     if ev.get("kind") == "http":
-        what = f"{ev.get('ip') or '-'} {ev.get('method') or ''} {ev.get('uri', '')[:70]} → {ev.get('status') or '-'}"
+        what = f"{ev.get('ip') or '-'} {ev.get('method') or ''} {cut(ev.get('uri', ''), 70)} → {ev.get('status') or '-'}"
     else:
         bits = [act]
         if ev.get("user"):
@@ -139,11 +143,11 @@ def timeline_line(ev: Dict[str, Any], colored: bool = False) -> str:
         if ev.get("ip"):
             bits.append(f"ip={ev['ip']}")
         if ev.get("cmd"):
-            bits.append(f"cmd={ev['cmd'][:60]}")
+            bits.append(f"cmd={cut(ev['cmd'], 60)}")
         if act in ("message", "line", "record", "ssh_other") and ev.get("msg"):
-            bits.append(ev["msg"][:80])
+            bits.append(cut(ev["msg"], 80))
         what = " ".join(bits)
-    line = f"{ts}  {svc:<8} {(ev.get('host') or '')[:14]:<14} {what}"
+    line = f"{ts}  {svc:<8} {cut(ev.get('host') or '', 14):<14} {what}"
     if colored:
         clr = _ACTION_CLR.get(act)
         if ev.get("kind") == "http":
@@ -155,7 +159,7 @@ def timeline_line(ev: Dict[str, Any], colored: bool = False) -> str:
 def render_diff(d: Dict[str, Any]) -> None:
     section(f"Baseline diff — {d['baseline_days']} baseline day(s) vs {len(d['current_days'])} current")
     if not d["baseline_days"]:
-        warn("Baseline has no days outside the current window — nothing to compare.")
+        warn("Baseline has no days outside the current window — nothing to compare.", sys.stdout)
     rows = []
     for r in d["rows"]:
         spike = r in d["spikes"]

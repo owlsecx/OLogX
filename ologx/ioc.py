@@ -7,8 +7,8 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .finding_model import finding
 from .ingest import iter_lines
-from .ip_helpers import _IPV4_RE, valid_ip
-from .ui_primitives import err
+from .ip_helpers import _IPV4_RE, norm_ip, valid_ip
+from .ui_primitives import warn
 
 # ═══════════════════════════════════════════════════════════════
 # IOC MATCHING
@@ -43,12 +43,14 @@ class IOCSet:
             t = re.sub(r"^https?://", "", t).split("/")[0].split(":")[0]
         if "/" in t:
             try:
-                self.nets.append(ipaddress.ip_network(t, strict=False))
-                self.notes[t] = note
+                net = ipaddress.ip_network(t, strict=False)
+                self.nets.append(net)
+                self.notes[str(net)] = note
                 return True
             except ValueError:
                 pass
         if valid_ip(t):
+            t = norm_ip(t)
             self.ips.add(t)
         elif _HASH_RE.fullmatch(t):
             self.hashes.add(t)
@@ -61,24 +63,25 @@ class IOCSet:
         return True
 
 def load_iocs(paths: List[str]) -> IOCSet:
+    """Raises ValueError if a list cannot be read or holds nothing usable."""
     iocs = IOCSet()
     for p in paths:
-        path = Path(p).expanduser()
+        path, before = Path(p).expanduser(), len(iocs)
+        useless = 0
         try:
             for _, line in iter_lines(path):
-                s = line.strip()
-                if not s or s.startswith(("#", "//", ";")):
+                s, _, note = line.strip().partition("#")
+                if not s.strip() or s.startswith(("//", ";")):
                     continue
-                note = ""
-                if "#" in s:
-                    s, note = s.split("#", 1)
-                fields = re.split(r"[,\t ]+", s.strip())
-                for f in fields[:3]:
-                    if iocs.add(f, note.strip()):
-                        break
-            iocs.sources.append(str(path))
-        except OSError as e:
-            err(f"Cannot read IOC file {path}: {e}")
+                if not any(iocs.add(f, note.strip()) for f in re.split(r"[,\t ]+", s.strip()) if f):
+                    useless += 1
+        except (OSError, EOFError, ValueError) as e:
+            raise ValueError(f"cannot read {path}: {getattr(e, 'strerror', None) or e}") from e
+        if len(iocs) == before:
+            raise ValueError(f"no address, domain or hash in {path}")
+        if useless:
+            warn(f"{path}: {useless} line(s) without a usable indicator")
+        iocs.sources.append(str(path))
     return iocs
 
 def _domain_hit(text: str, domains: Set[str]) -> Optional[str]:
@@ -90,6 +93,16 @@ def _domain_hit(text: str, domains: Set[str]) -> Optional[str]:
             if cand in domains:
                 return cand
     return None
+
+_IPV6_WORD = re.compile(r"(?<![\w:.])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?![\w:])", re.I)
+
+def _addresses(ip: str, text: str) -> List[str]:
+    """The address an event is about, then every other one in its text."""
+    out = [ip] if ip else []
+    for word in _IPV4_RE.findall(text) + [w for w in _IPV6_WORD.findall(text) if valid_ip(w)]:
+        if norm_ip(word) not in out:
+            out.append(norm_ip(word))
+    return out
 
 def match_iocs(events: List[Dict[str, Any]], iocs: IOCSet) -> List[Dict[str, Any]]:
     out: List[Dict[str, Any]] = []
@@ -108,19 +121,6 @@ def match_iocs(events: List[Dict[str, Any]], iocs: IOCSet) -> List[Dict[str, Any
                 h["last"] = ev["ts"]
 
     for ev in events:
-        ip = ev.get("ip") or ""
-        if ip:
-            if ip in iocs.ips:
-                rec("ip", ip, ev)
-            elif iocs.nets:
-                try:
-                    a = ipaddress.ip_address(ip)
-                    for n in iocs.nets:
-                        if a.version == n.version and a in n:
-                            rec("cidr", f"{ip} ∈ {n}", ev)
-                            break
-                except ValueError:
-                    pass
         blob = " ".join(str(ev.get(k, "")) for k in ("msg", "uri", "referer", "ua", "cmd", "host"))
         if iocs.domains:
             d = _domain_hit(blob, iocs.domains)
@@ -130,14 +130,20 @@ def match_iocs(events: List[Dict[str, Any]], iocs: IOCSet) -> List[Dict[str, Any
             for hm in _HASH_RE.finditer(blob):
                 if hm.group(0).lower() in iocs.hashes:
                     rec("hash", hm.group(0).lower(), ev)
-        if iocs.ips and not ip:
-            for im in _IPV4_RE.finditer(blob):
-                if im.group(0) in iocs.ips:
-                    rec("ip", im.group(0), ev)
-                    break
+        for ip in _addresses(ev.get("ip") or "", blob):
+            if ip in iocs.ips:
+                rec("ip", ip, ev)
+                continue
+            try:
+                a = ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            net = next((n for n in iocs.nets if a.version == n.version and a in n), None)
+            if net:
+                rec("cidr", f"{ip} ∈ {net}", ev)
     for (kind, val), h in hits.items():
         ev = h["ev"]
-        note = iocs.notes.get(val.split(" ")[0], "")
+        note = iocs.notes.get(val.rsplit(" ", 1)[-1], "")
         sev = "critical" if ev.get("action") in ("ssh_accepted", "sudo_cmd") or \
             (ev.get("kind") == "http" and 200 <= (ev.get("status") or 0) < 300) else "high"
         out.append(finding(

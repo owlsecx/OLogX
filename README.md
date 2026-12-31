@@ -4,17 +4,17 @@
 streaming ingest · SSH / sudo / web parsers · brute-force & spray detection · IOC · timeline · baseline diff</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000" alt="Platform Linux"/>
-  <img src="https://img.shields.io/badge/Category-OForensics-0a0a0a?style=flat-square&labelColor=b30000" alt="Category OForensics"/>
-  <img src="https://img.shields.io/badge/License-GPL--3.0--only-0a0a0a?style=flat-square&labelColor=b30000" alt="License GPL-3.0-only"/>
-  <img src="https://img.shields.io/badge/Python-3.8%2B-0a0a0a?style=flat-square&labelColor=b30000" alt="Python 3.8+"/>
-  <img src="https://img.shields.io/badge/Deps-stdlib%20only-0a0a0a?style=flat-square&labelColor=b30000" alt="Deps stdlib only"/>
-  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000" alt="OwlSec Toolkit"/>
-  <img src="https://img.shields.io/badge/Version-1.0-0a0a0a?style=flat-square&labelColor=b30000" alt="Version 1.0"/>
+  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Category-OForensics-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/License-GPL--3.0--only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Python-3.8%2B-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Deps-stdlib%20only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Version-2.0.0-0a0a0a?style=flat-square&labelColor=b30000"/>
 </p>
 
 <p align="center">
-  <a href="https://github.com/owlsecx/OLogX/releases/tag/v1.0"><b>⬇️ Download v1.0</b></a> ·
+  <a href="https://github.com/owlsecx/OLogX/releases/tag/v2.0.0"><b>⬇️ Download v2.0.0</b></a> ·
   <a href="https://owlsec.org"><b>owlsec.org</b></a>
 </p>
 
@@ -53,7 +53,8 @@ exportable, without standing up a stack.
 ## ✨ Features
 
 - **Streaming ingest** — auth.log / syslog / secure, Apache/Nginx access & error,
-  journalctl, JSON-lines, key=value; plain or **gzip**, never loaded whole
+  journalctl, JSON-lines, key=value; plain, **gzip**, bzip2 or xz, never loaded whole;
+  says which lines and files it could not read or understand
 - **Parsers** — sshd (failed / accepted / invalid user / preauth), sudo, su,
   cron, PAM, useradd / groupadd / usermod, access logs, web error logs
 - **Detections** — brute-force bursts (threshold/window), password spray,
@@ -65,7 +66,7 @@ exportable, without standing up a stack.
 - **Stats** — top talkers, URIs, status codes, users, offline geo class
   (private / public / bogon), ASCII hourly histogram
 - **Baseline** daily digests + spike **diff**
-- **Exports** — TXT / CSV / JSON, save-location chooser, clipboard copy
+- **Exports** — TXT / CSV / JSON / HTML, save-location chooser, clipboard copy
 - Interactive menu-driven TUI and a full non-interactive CLI, `--fail-on` gate
 
 ---
@@ -81,7 +82,7 @@ exportable, without standing up a stack.
 ## 📥 Install / Download
 
 **Prebuilt Linux x86-64 binary** — download `OLogX` from the
-[v1.0 release](https://github.com/owlsecx/OLogX/releases/tag/v1.0):
+[v1.0 release](https://github.com/owlsecx/OLogX/releases/tag/v2.0.0):
 
 ```bash
 chmod +x OLogX
@@ -108,12 +109,14 @@ OLogX -f /var/log/nginx/access.log --web           # web analysis
 OLogX -d /var/log --stats --timeline               # whole dir, stats + timeline
 OLogX -f auth.log --ioc iocs.txt                   # IOC matching
 OLogX -d /var/log --since "2h" --json -o out.json  # last 2h, JSON export
+OLogX -d /var/log -o report.html                   # page with findings and stats
 OLogX -d /var/log --save-baseline today            # baseline digest
 OLogX -d /var/log --diff today --fail-on high      # spike diff + CI gate
 OLogX --version            # print version and exit
 ```
 
-`--help` lists every option.
+`--help` lists every option. Exit codes: 0 fine, 1 error or a log that could not be read or understood,
+2 `--fail-on` reached or wrong option.
 
 ---
 
@@ -144,9 +147,11 @@ ologx/event_model.py
 ologx/export.py
 ologx/filters_pipeline.py
 ologx/finding_model.py
+ologx/htmlkit.py
 ologx/identity_constants.py
 ologx/ingest.py
 ologx/interactive_modules.py
+ologx/interrupt.py
 ologx/ioc.py
 ologx/ip_helpers.py
 ologx/main_menu.py

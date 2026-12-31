@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import textwrap
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
@@ -23,8 +24,8 @@ def section(title: str) -> None:
     print(color(f"  ┌─ {title}", C.YELLOW + C.BOLD))
 
 def ok(msg: str)   -> None: print(f"  {color('[✔]', C.GREEN)} {color(msg, C.WHITE)}")
-def err(msg: str)  -> None: print(f"  {color('[✘]', C.RED + C.BOLD)} {color(msg, C.WHITE)}")
-def warn(msg: str) -> None: print(f"  {color('[!]', C.ORANGE)} {color(msg, C.ORANGE)}")
+def err(msg: str, to=None)  -> None: print(f"  {color('[✘]', C.RED + C.BOLD)} {color(msg, C.WHITE)}", file=to or sys.stderr)
+def warn(msg: str, to=None) -> None: print(f"  {color('[!]', C.ORANGE)} {color(msg, C.ORANGE)}", file=to or sys.stderr)
 def info(msg: str) -> None: print(f"  {color('[*]', C.YELLOW)} {color(msg, C.DIM)}")
 def hint(msg: str) -> None: print(f"  {color('[→]', C.BLUE)} {color(msg, C.DIM)}")
 
@@ -65,18 +66,11 @@ def wrap_print(text: str, indent: int = 6, clr: str = C.DIM) -> None:
 
 def ask(prompt: str, default: str = "") -> str:
     suffix = f" [{default}]" if default else ""
-    try:
-        v = input(color(f"  [»] {prompt}{suffix}: ", C.CYAN)).strip()
-    except EOFError:
-        v = ""
-    return v or default
+    return input(color(f"  [»] {prompt}{suffix}: ", C.CYAN)).strip() or default
 
 def confirm(prompt: str, default: bool = False) -> bool:
     d = "Y/n" if default else "y/N"
-    try:
-        v = input(color(f"  [»] {prompt} [{d}]: ", C.YELLOW)).strip().lower()
-    except EOFError:
-        v = ""
+    v = input(color(f"  [»] {prompt} [{d}]: ", C.YELLOW)).strip().lower()
     if not v:
         return default
     return v in ("y", "yes")
