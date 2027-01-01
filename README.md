@@ -82,7 +82,7 @@ exportable, without standing up a stack.
 ## 📥 Install / Download
 
 **Prebuilt Linux x86-64 binary** — download `OLogX` from the
-[v1.0 release](https://github.com/owlsecx/OLogX/releases/tag/v2.0.0):
+[v2.0.0 release](https://github.com/owlsecx/OLogX/releases/tag/v2.0.0):
 
 ```bash
 chmod +x OLogX
